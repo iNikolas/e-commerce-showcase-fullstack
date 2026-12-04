@@ -7,11 +7,32 @@
   ],
   "description": "",
   "scripts": {
-    "dev:server": "npm run start:dev --workspace=server",
-    "dev:client": "npm run dev --workspace=client",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build:shared": "npm run build -w packages/shared",
+    "build:server": "npm run build -w packages/server",
+    "build:client": "npm run build -w packages/client",
+    "build": "npm run build:shared && npm run build:server && npm run build:client",
+    "db:push": "npm run db:push -w packages/shared",
+    "db:seed": "npm run db:seed -w packages/shared",
+    "db:setup": "npm run db:push && npm run db:seed",
+    "db:push:e2e": "npm run db:push:e2e -w packages/shared",
+    "dev": "npm run build:shared && npm run build:server && concurrently --names \"shared,tsc,api,worker,client\" --prefix-colors \"cyan,gray,green,magenta,blue\" \"npm run dev -w packages/shared\" \"npm run build:watch -w packages/server\" \"npm run api:dev -w packages/server\" \"npm run worker:dev -w packages/server\" \"npm run dev -w packages/client\"",
+    "dev:backend": "npm run build:shared && npm run build:server && concurrently --names \"shared,tsc,api,worker\" --prefix-colors \"cyan,gray,green,magenta\" \"npm run dev -w packages/shared\" \"npm run build:watch -w packages/server\" \"npm run api:dev -w packages/server\" \"npm run worker:dev -w packages/server\"",
+    "dev:client": "npm run dev -w packages/client",
+    "test": "npm run build:shared && npm test -w packages/server",
+    "test:watch": "npm run test:watch -w packages/server",
+    "test:e2e": "npm run build && npm run db:push:e2e && npm test -w packages/e2e",
+    "test:e2e:ui": "npm run build:shared && npm run build:server && npm run db:push:e2e && npm run test:ui -w packages/e2e",
+    "test:e2e:headed": "npm run build:shared && npm run build:server && npm run db:push:e2e && npm run test:headed -w packages/e2e",
+    "test:concurrency": "npm run build:shared && npm run db:push:e2e && npm run test:concurrency -w packages/server",
+    "infra:up": "docker compose up -d --wait",
+    "infra:down": "docker compose down",
+    "infra:reset": "docker compose down -v && docker compose up -d --wait && npm run db:setup",
+    "lint": "npm run lint -w packages/server && npm run lint -w packages/client"
   },
   "keywords": [],
   "author": "Mykola Lebid",
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
 }

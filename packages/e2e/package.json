@@ -1,0 +1,30 @@
+{
+  "name": "e2e",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "playwright test",
+    "test:ui": "playwright test --ui",
+    "test:headed": "playwright test --headed",
+    "report": "playwright show-report"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "shared": "file:../shared"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "bullmq": "^6.7.12",
+    "dotenv": "^18.0.10",
+    "drizzle-orm": "^0.45.4",
+    "ioredis": "^6.1.1",
+    "pg": "^8.23.1",
+    "typescript": "^5.9.3"
+  }
+}

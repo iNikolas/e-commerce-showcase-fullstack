@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+.git
+.env
+.env.*
+packages/shared/dist
+packages/server/dist
+packages/client/.next
+packages/e2e/playwright-report
+packages/e2e/test-results
+**/*.spec.ts
+**/*.pg-spec.ts

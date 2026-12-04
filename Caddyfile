@@ -1,0 +1,15 @@
+{$SITE_ADDRESS::80} {
+	encode gzip zstd
+
+	handle /api/docs* {
+		reverse_proxy api:4000
+	}
+
+	handle_path /api/* {
+		reverse_proxy api:4000
+	}
+
+	handle {
+		reverse_proxy client:3000
+	}
+}

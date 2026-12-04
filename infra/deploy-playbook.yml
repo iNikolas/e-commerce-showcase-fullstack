@@ -1,0 +1,125 @@
+---
+- name: Deploy Fena Orders Stack
+  hosts: all
+  vars:
+    app_dir: /opt/fena-orders
+
+  tasks:
+    - name: Install Docker Engine, Compose v2, and Python Docker SDK
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+          - python3-docker
+        state: present
+        update_cache: true
+      become: true
+
+    - name: Ensure Docker service is running
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+      become: true
+
+    - name: Add deploy user to docker group
+      ansible.builtin.user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: true
+      become: true
+
+    - name: Reset SSH connection so docker group membership applies
+      ansible.builtin.meta: reset_connection
+
+    - name: Ensure application directory exists
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0755"
+      become: true
+
+    - name: Upload production docker-compose.yml
+      ansible.builtin.copy:
+        src: ../docker-compose.prod.yml
+        dest: "{{ app_dir }}/docker-compose.yml"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0644"
+
+    - name: Upload Caddyfile
+      ansible.builtin.copy:
+        src: ../Caddyfile
+        dest: "{{ app_dir }}/Caddyfile"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0644"
+
+    - name: Write production .env file
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/.env"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0600"
+        content: |
+          GHCR_OWNER={{ ghcr_owner }}
+          IMAGE_TAG={{ image_tag }}
+          POSTGRES_USER=fena
+          POSTGRES_PASSWORD={{ db_password }}
+          POSTGRES_DB=fena_orders
+          SITE_ADDRESS={{ site_address }}
+          PUBLIC_ORIGIN={{ public_origin }}
+          ORDER_EXPIRATION_MS={{ order_expiration_ms | default('600000') }}
+          SIMULATE_EMAIL_FAILURE_ONCE={{ simulate_email_failure_once | default('true') }}
+      no_log: true
+
+    - name: Authenticate to GitHub Container Registry
+      community.docker.docker_login:
+        registry_url: https://ghcr.io
+        username: "{{ ghcr_actor }}"
+        password: "{{ ghcr_token }}"
+      no_log: true
+
+    - name: Pull latest images from GHCR
+      community.docker.docker_compose_v2_pull:
+        project_src: "{{ app_dir }}"
+        policy: always
+        profiles:
+          - migrate
+
+    - name: Start Postgres and Redis and wait for healthchecks
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}"
+        services:
+          - postgres
+          - redis
+        state: present
+        wait: true
+        wait_timeout: 60
+
+    - name: Push schema and run idempotent seed
+      ansible.builtin.command:
+        cmd: docker compose --profile migrate run --rm migrator
+        chdir: "{{ app_dir }}"
+      register: migrate_result
+      changed_when: true
+
+    - name: Start full application stack
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}"
+        state: present
+        remove_orphans: true
+        wait: true
+        wait_timeout: 90
+
+    - name: Log out of GHCR to avoid storing temporary tokens on disk
+      community.docker.docker_login:
+        registry_url: https://ghcr.io
+        state: absent
+
+    - name: Prune unused Docker images
+      ansible.builtin.command:
+        cmd: docker image prune -f
+      changed_when: false

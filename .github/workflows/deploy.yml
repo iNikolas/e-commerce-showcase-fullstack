@@ -1,0 +1,132 @@
+name: Build, Push & Deploy
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit and PGlite integration tests
+        run: npm test
+
+      - name: Verify production builds
+        run: npm run build
+
+  build-and-push:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ghcr_owner: ${{ steps.meta.outputs.owner }}
+      image_tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR owner and tag
+        id: meta
+        run: |
+          echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push server image (API + Worker)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server.Dockerfile
+          target: runner
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/fena-server:${{ steps.meta.outputs.tag }}
+            ghcr.io/${{ steps.meta.outputs.owner }}/fena-server:latest
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,scope=server,mode=max
+
+      - name: Build and push migrator image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server.Dockerfile
+          target: migrator
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/fena-migrator:${{ steps.meta.outputs.tag }}
+            ghcr.io/${{ steps.meta.outputs.owner }}/fena-migrator:latest
+          cache-from: type=gha,scope=migrator
+          cache-to: type=gha,scope=migrator,mode=max
+
+      - name: Build and push client image (Next.js)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: client.Dockerfile
+          push: true
+          build-args: |
+            NEXT_PUBLIC_API_URL=/api
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/fena-client:${{ steps.meta.outputs.tag }}
+            ghcr.io/${{ steps.meta.outputs.owner }}/fena-client:latest
+          cache-from: type=gha,scope=client
+          cache-to: type=gha,scope=client,mode=max
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Ansible Docker collection
+        run: ansible-galaxy collection install community.docker
+
+      - name: Run Ansible deploy playbook
+        uses: dawidd6/action-ansible-playbook@v2
+        with:
+          playbook: infra/deploy-playbook.yml
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          inventory: |
+            [production]
+            ${{ secrets.SSH_HOST }} ansible_user=${{ secrets.SSH_USERNAME }}
+          options: >-
+            -e "ghcr_owner=${{ needs.build-and-push.outputs.ghcr_owner }}"
+            -e "ghcr_actor=${{ github.actor }}"
+            -e "ghcr_token=${{ secrets.GITHUB_TOKEN }}"
+            -e "image_tag=${{ needs.build-and-push.outputs.image_tag }}"
+            -e "db_password=${{ secrets.PROD_DB_PASSWORD }}"
+            -e "site_address=${{ vars.SITE_ADDRESS || ':80' }}"
+            -e "public_origin=${{ vars.PUBLIC_ORIGIN || format('http://{0}', secrets.SSH_HOST) }}"
