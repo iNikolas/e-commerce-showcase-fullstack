@@ -5,30 +5,51 @@
     app_dir: /opt/fena-orders
 
   tasks:
-    - name: Install Docker Engine, Compose v2, and Python Docker SDK
-      ansible.builtin.apt:
+    - name: Install dnf-plugins-core and python3-pip
+      ansible.builtin.dnf:
         name:
-          - docker.io
-          - docker-compose-v2
-          - python3-docker
+          - dnf-plugins-core
+          - python3-pip
         state: present
-        update_cache: true
+      become: true
+
+    - name: Add Docker CE repository
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/centos/docker-ce.repo
+        dest: /etc/yum.repos.d/docker-ce.repo
+        mode: "0644"
+      become: true
+
+    - name: Install Docker Engine and Compose v2
+      ansible.builtin.dnf:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-compose-plugin
+        state: present
+      become: true
+
+    - name: Install Python Docker SDK
+      ansible.builtin.pip:
+        name: docker
+        state: present
       become: true
 
     - name: Create 2 GB swap file if not present
       ansible.builtin.command:
-        cmd: fallocate -l 2G /swapfile
-        creates: /swapfile
+        cmd: dd if=/dev/zero of=/swapfile2 bs=1M count=2048
+        creates: /swapfile2
       become: true
 
     - name: Set permissions and initialize swap file
       ansible.builtin.shell: |
-        chmod 600 /swapfile
-        if ! file /swapfile | grep -q "swap file"; then
-          mkswap /swapfile
+        chmod 600 /swapfile2
+        if ! file /swapfile2 | grep -q "swap file"; then
+          mkswap /swapfile2
         fi
-        if ! swapon --show | grep -q "/swapfile"; then
-          swapon /swapfile
+        if ! swapon --show | grep -q "/swapfile2"; then
+          swapon /swapfile2
         fi
       args:
         executable: /bin/bash
@@ -38,7 +59,7 @@
     - name: Persist swap file in /etc/fstab
       ansible.builtin.lineinfile:
         path: /etc/fstab
-        line: "/swapfile none swap sw 0 0"
+        line: "/swapfile2 none swap sw 0 0"
         state: present
       become: true
 
@@ -56,12 +77,12 @@
       when: sysctl_conf.changed
       become: true
 
-    - name: Allow HTTP/HTTPS through OCI Ubuntu default iptables
+    - name: Allow HTTP/HTTPS through Oracle Linux firewalld
       ansible.builtin.shell: |
-        iptables -C INPUT -p tcp --dport 80 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport 80 -j ACCEPT
-        iptables -C INPUT -p tcp --dport 443 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport 443 -j ACCEPT
-        if [ -d /etc/iptables ]; then
-          iptables-save > /etc/iptables/rules.v4
+        if systemctl is-active --quiet firewalld; then
+          firewall-cmd --permanent --add-service=http
+          firewall-cmd --permanent --add-service=https
+          firewall-cmd --reload
         fi
       args:
         executable: /bin/bash
