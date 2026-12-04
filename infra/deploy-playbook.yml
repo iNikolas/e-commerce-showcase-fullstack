@@ -15,6 +15,59 @@
         update_cache: true
       become: true
 
+    - name: Create 2 GB swap file if not present
+      ansible.builtin.command:
+        cmd: fallocate -l 2G /swapfile
+        creates: /swapfile
+      become: true
+
+    - name: Set permissions and initialize swap file
+      ansible.builtin.shell: |
+        chmod 600 /swapfile
+        if ! file /swapfile | grep -q "swap file"; then
+          mkswap /swapfile
+        fi
+        if ! swapon --show | grep -q "/swapfile"; then
+          swapon /swapfile
+        fi
+      args:
+        executable: /bin/bash
+      become: true
+      changed_when: false
+
+    - name: Persist swap file in /etc/fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        line: "/swapfile none swap sw 0 0"
+        state: present
+      become: true
+
+    - name: Tune swappiness for low-RAM Docker host
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-swap.conf
+        content: "vm.swappiness=20\n"
+        mode: "0644"
+      become: true
+      register: sysctl_conf
+
+    - name: Apply sysctl settings
+      ansible.builtin.command:
+        cmd: sysctl --system
+      when: sysctl_conf.changed
+      become: true
+
+    - name: Allow HTTP/HTTPS through OCI Ubuntu default iptables
+      ansible.builtin.shell: |
+        iptables -C INPUT -p tcp --dport 80 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport 80 -j ACCEPT
+        iptables -C INPUT -p tcp --dport 443 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport 443 -j ACCEPT
+        if [ -d /etc/iptables ]; then
+          iptables-save > /etc/iptables/rules.v4
+        fi
+      args:
+        executable: /bin/bash
+      become: true
+      changed_when: false
+
     - name: Ensure Docker service is running
       ansible.builtin.service:
         name: docker
@@ -98,6 +151,16 @@
         state: present
         wait: true
         wait_timeout: 60
+
+    - name: Stop app containers during migration to preserve RAM
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}"
+        services:
+          - api
+          - worker
+          - client
+        state: stopped
+      ignore_errors: true
 
     - name: Push schema and run idempotent seed
       ansible.builtin.command:
