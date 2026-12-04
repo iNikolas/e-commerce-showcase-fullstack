@@ -20,7 +20,6 @@ RUN npm run build -w packages/shared && npm run build -w packages/server
 
 # 2. Ephemeral migrator target (schema push + idempotent seed)
 FROM base AS migrator
-ENV NODE_ENV=production
 
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json ./packages/shared/
@@ -32,6 +31,7 @@ RUN npm ci --workspace=packages/shared
 
 COPY --from=builder /app/packages/shared ./packages/shared
 
+ENV NODE_ENV=production
 USER node
 CMD ["sh", "-c", "npm run db:push -w packages/shared -- --force && npm run db:seed -w packages/shared"]
 
