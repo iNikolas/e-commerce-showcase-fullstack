@@ -132,8 +132,6 @@ export const emailLogsTable = pgTable("email_logs", {
   sentAt: timestamp("sent_at", { withTimezone: true }),
 });
 
-// --- Relations ---
-
 export const customersRelations = relations(customersTable, ({ many }) => ({
   discountCoupons: many(discountCouponsTable),
   orders: many(ordersTable),

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { eq } from "drizzle-orm";
 import { customersTable, productsTable } from "shared/db";
-import { closeE2eDb, e2eDb, resetAndSeedDb } from "../helpers/db";
+import { e2eDb, resetAndSeedDb } from "../helpers/db";
 
 test.beforeEach(async () => {
   await resetAndSeedDb();

@@ -9,4 +9,6 @@ packages/client/.next
 packages/e2e/playwright-report
 packages/e2e/test-results
 **/*.spec.ts
+**/*.e2e-spec.ts
 **/*.pg-spec.ts
+**/vitest.config.*

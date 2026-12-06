@@ -26,4 +26,8 @@ export class DatabaseModule implements OnModuleDestroy {
   async onModuleDestroy() {
     await this.pool.end();
   }
+
+  async onApplicationShutdown(): Promise<void> {
+    await this.pool.end();
+  }
 }

@@ -115,6 +115,67 @@ describe('Background Workers (PGlite Integration)', () => {
       expect(updated.orderStatus).toBe('CONFIRMED');
       expect(updated.paymentStatus).toBe('PAID');
     });
+
+    it('expires an order in FAILED payment status and restores stock across multiple items', async () => {
+      const order = await ordersService.create({
+        customerEmail: 'alice@example.co.uk',
+        items: [
+          { productId: 'prod_desk_1', quantity: 2 },
+          { productId: 'prod_monitor_1', quantity: 1 },
+        ],
+      });
+      await ordersService.simulatePayment(order.id, { outcome: 'FAILURE' });
+
+      await expirationProcessor.process({
+        data: { orderId: order.id },
+      } as Job<OrderExpirationJobPayload>);
+
+      const updated = await ordersService.findOne(order.id);
+      expect(updated.orderStatus).toBe('CANCELLED');
+      expect(updated.paymentStatus).toBe('EXPIRED');
+
+      const [desk] = await ctx.db
+        .select()
+        .from(productsTable)
+        .where(eq(productsTable.id, 'prod_desk_1'));
+      const [monitor] = await ctx.db
+        .select()
+        .from(productsTable)
+        .where(eq(productsTable.id, 'prod_monitor_1'));
+      expect(desk.inStock).toBe(5);
+      expect(monitor.inStock).toBe(2);
+
+      const [customer] = await ctx.db
+        .select()
+        .from(customersTable)
+        .where(eq(customersTable.id, 'cust_uk_1'));
+      expect(customer.abandonedOrdersCount).toBe(1);
+    });
+
+    it('safely no-ops on REFUNDED or non-existent orders without altering stock', async () => {
+      const order = await ordersService.create({
+        customerEmail: 'alice@example.co.uk',
+        items: [{ productId: 'prod_desk_1', quantity: 1 }],
+      });
+      await ordersService.simulatePayment(order.id, { outcome: 'SUCCESS' });
+      await ordersService.refund(order.id);
+
+      await expirationProcessor.process({
+        data: { orderId: order.id },
+      } as Job<OrderExpirationJobPayload>);
+
+      const [desk] = await ctx.db
+        .select()
+        .from(productsTable)
+        .where(eq(productsTable.id, 'prod_desk_1'));
+      expect(desk.inStock).toBe(5);
+
+      await expect(
+        expirationProcessor.process({
+          data: { orderId: '00000000-0000-4000-8000-000000000000' },
+        } as Job<OrderExpirationJobPayload>),
+      ).resolves.toBeUndefined();
+    });
   });
 
   describe('OrderEmailProcessor', () => {
@@ -171,6 +232,37 @@ describe('Background Workers (PGlite Integration)', () => {
       expect(afterSuccessLog.attempts).toBe(2);
       expect(afterSuccessLog.lastError).toBeNull();
       expect(afterSuccessLog.sentAt).not.toBeNull();
+    });
+
+    it('marks emailLog as FAILED when final retry attempt is exhausted', async () => {
+      const order = await ordersService.create({
+        customerEmail: 'alice@example.co.uk',
+        items: [{ productId: 'prod_desk_1', quantity: 1 }],
+      });
+      const paid = await ordersService.simulatePayment(order.id, {
+        outcome: 'SUCCESS',
+      });
+      const emailLogId = paid.emailLogs[0].id;
+
+      // Simulate missing order on final attempt (attempt 5 of 5)
+      await expect(
+        emailProcessor.process({
+          data: {
+            orderId: '00000000-0000-4000-8000-000000000000',
+            emailLogId,
+          },
+          attemptsMade: 4,
+          opts: { attempts: 5 },
+        } as Job<OrderEmailJobPayload>),
+      ).rejects.toThrow('not found for email confirmation');
+
+      const [failedLog] = await ctx.db
+        .select()
+        .from(emailLogsTable)
+        .where(eq(emailLogsTable.id, emailLogId));
+      expect(failedLog.status).toBe('FAILED');
+      expect(failedLog.attempts).toBe(5);
+      expect(failedLog.lastError).toContain('not found for email confirmation');
     });
   });
 });

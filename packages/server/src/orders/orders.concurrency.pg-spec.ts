@@ -28,6 +28,7 @@ import type {
   OrderEmailJobPayload,
   OrderExpirationJobPayload,
 } from '../queues/queues.constants';
+import { OrderExpirationProcessor } from '../workers/order-expiration.processor';
 import { OrdersService } from './orders.service';
 
 config({ path: path.resolve(__dirname, '../../../../.env') });
@@ -296,5 +297,53 @@ describe('OrdersService Concurrency (PostgreSQL SELECT ... FOR UPDATE)', () => {
       .from(productsTable)
       .where(eq(productsTable.id, 'prod_five_units'));
     expect(product.inStock).toBe(5);
+  });
+
+  it('serializes racing simulatePayment and OrderExpirationProcessor cleanly so only one wins', async () => {
+    const expirationProcessor = new OrderExpirationProcessor(db);
+    const order = await service.create({
+      customerEmail: 'alice@example.co.uk',
+      items: [{ productId: 'prod_five_units', quantity: 2 }],
+    });
+
+    const [payResult, expirationResult] = await Promise.allSettled([
+      service.simulatePayment(order.id, { outcome: 'SUCCESS' }),
+      expirationProcessor.process({
+        data: { orderId: order.id },
+      } as unknown as import('bullmq').Job<OrderExpirationJobPayload>),
+    ]);
+
+    expect(expirationResult.status).toBe('fulfilled');
+
+    const finalOrder = await service.findOne(order.id);
+    const [product] = await db
+      .select()
+      .from(productsTable)
+      .where(eq(productsTable.id, 'prod_five_units'));
+    const [customer] = await db
+      .select()
+      .from(customersTable)
+      .where(eq(customersTable.id, 'cust_uk_1'));
+    const emailLogs = await db
+      .select()
+      .from(emailLogsTable)
+      .where(eq(emailLogsTable.orderId, order.id));
+
+    if (payResult.status === 'fulfilled') {
+      expect(finalOrder.orderStatus).toBe('CONFIRMED');
+      expect(finalOrder.paymentStatus).toBe('PAID');
+      expect(product.inStock).toBe(3);
+      expect(customer.completedOrdersCount).toBe(1);
+      expect(customer.abandonedOrdersCount).toBe(0);
+      expect(emailLogs).toHaveLength(1);
+    } else {
+      expect(payResult.reason).toBeInstanceOf(ConflictException);
+      expect(finalOrder.orderStatus).toBe('CANCELLED');
+      expect(finalOrder.paymentStatus).toBe('EXPIRED');
+      expect(product.inStock).toBe(5);
+      expect(customer.completedOrdersCount).toBe(0);
+      expect(customer.abandonedOrdersCount).toBe(1);
+      expect(emailLogs).toHaveLength(0);
+    }
   });
 });

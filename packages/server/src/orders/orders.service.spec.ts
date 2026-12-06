@@ -141,6 +141,135 @@ describe('OrdersService (PGlite Integration)', () => {
         .where(eq(productsTable.id, 'prod_chair_1'));
       expect(chair.inStock).toBe(-2);
     });
+
+    it('merges duplicate productIds in the same order and enforces combined stock limit', async () => {
+      await expect(
+        service.create({
+          customerEmail: 'alice@example.co.uk',
+          items: [
+            { productId: 'prod_desk_1', quantity: 3 },
+            { productId: 'prod_desk_1', quantity: 3 },
+          ],
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      const merged = await service.create({
+        customerEmail: 'alice@example.co.uk',
+        items: [
+          { productId: 'prod_desk_1', quantity: 2 },
+          { productId: 'prod_desk_1', quantity: 1 },
+        ],
+      });
+
+      expect(merged.items).toHaveLength(1);
+      expect(merged.items[0].quantity).toBe(3);
+
+      const [desk] = await ctx.db
+        .select()
+        .from(productsTable)
+        .where(eq(productsTable.id, 'prod_desk_1'));
+      expect(desk.inStock).toBe(2);
+    });
+
+    it('rejects non-existent productId with 404 and rolls back valid items', async () => {
+      await expect(
+        service.create({
+          customerEmail: 'alice@example.co.uk',
+          items: [
+            { productId: 'prod_desk_1', quantity: 1 },
+            { productId: 'prod_does_not_exist', quantity: 1 },
+          ],
+        }),
+      ).rejects.toThrow(NotFoundException);
+
+      const [desk] = await ctx.db
+        .select()
+        .from(productsTable)
+        .where(eq(productsTable.id, 'prod_desk_1'));
+      expect(desk.inStock).toBe(5);
+      expect(expirationQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('rejects coupons belonging to another customer, expired coupons, and category mismatches; normalizes valid coupon code', async () => {
+      await expect(
+        service.create({
+          customerEmail: 'alice@example.co.uk',
+          items: [{ productId: 'prod_desk_1', quantity: 1 }],
+          couponCode: 'WELCOME10', // Liam's coupon
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.create({
+          customerEmail: 'alice@example.co.uk',
+          items: [{ productId: 'prod_desk_1', quantity: 1 }],
+          couponCode: 'OLD10', // expired
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.create({
+          customerEmail: 'alice@example.co.uk',
+          items: [{ productId: 'prod_uk_plug_1', quantity: 1 }], // electronics only
+          couponCode: 'FURNITURE15',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      const created = await service.create({
+        customerEmail: 'alice@example.co.uk',
+        items: [{ productId: 'prod_desk_1', quantity: 1 }],
+        couponCode: '  furniture15  ',
+      });
+      expect(created.appliedCouponCode).toBe('FURNITURE15');
+      expect(created.discountMinor).toBe(6_750);
+    });
+
+    it('preserves immutable product snapshots when catalog product is updated later', async () => {
+      const created = await service.create({
+        customerEmail: 'alice@example.co.uk',
+        items: [{ productId: 'prod_desk_1', quantity: 1 }],
+      });
+
+      await ctx.db
+        .update(productsTable)
+        .set({
+          name: 'Renamed Desk V2',
+          gbpMinor: 99_900,
+          category: 'electronics',
+        })
+        .where(eq(productsTable.id, 'prod_desk_1'));
+
+      const reloaded = await service.findOne(created.id);
+      expect(reloaded.items[0].productName).toBe('Standing Desk Pro');
+      expect(reloaded.items[0].unitPriceMinor).toBe(45_000);
+      expect(reloaded.items[0].category).toBe('furniture');
+      expect(reloaded.totalMinor).toBe(54_000);
+    });
+  });
+
+  describe('findAll and findOne', () => {
+    it('lists orders newest-first and throws 404 for unknown order id', async () => {
+      expect(await service.findAll()).toEqual([]);
+
+      const first = await service.create({
+        customerEmail: 'alice@example.co.uk',
+        items: [{ productId: 'prod_desk_1', quantity: 1 }],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const second = await service.create({
+        customerEmail: 'liam@example.ie',
+        items: [{ productId: 'prod_monitor_1', quantity: 1 }],
+      });
+
+      const list = await service.findAll();
+      expect(list.map((o) => o.id)).toEqual([second.id, first.id]);
+      expect(list[0].customerEmail).toBe('liam@example.ie');
+      expect(list[0].currency).toBe('EUR');
+
+      await expect(
+        service.findOne('00000000-0000-4000-8000-000000000000'),
+      ).rejects.toThrow(NotFoundException);
+    });
   });
 
   describe('simulatePayment', () => {
@@ -216,13 +345,59 @@ describe('OrdersService (PGlite Integration)', () => {
         service.simulatePayment(order2.id, { outcome: 'SUCCESS' }),
       ).rejects.toThrow(ConflictException);
     });
+
+    it('rejects payment on EXPIRED/CANCELLED and REFUNDED orders, throws 404 when missing, and tolerates expirationQueue.remove error', async () => {
+      await expect(
+        service.simulatePayment('00000000-0000-4000-8000-000000000000', {
+          outcome: 'SUCCESS',
+        }),
+      ).rejects.toThrow(NotFoundException);
+
+      const expiredOrder = await service.create({
+        customerEmail: 'alice@example.co.uk',
+        items: [{ productId: 'prod_desk_1', quantity: 1 }],
+      });
+      await ctx.db
+        .update(ordersTable)
+        .set({ orderStatus: 'CANCELLED', paymentStatus: 'EXPIRED' })
+        .where(eq(ordersTable.id, expiredOrder.id));
+
+      await expect(
+        service.simulatePayment(expiredOrder.id, { outcome: 'FAILURE' }),
+      ).rejects.toThrow(ConflictException);
+
+      const refundedOrder = await service.create({
+        customerEmail: 'alice@example.co.uk',
+        items: [{ productId: 'prod_desk_1', quantity: 1 }],
+      });
+      await service.simulatePayment(refundedOrder.id, { outcome: 'SUCCESS' });
+      await service.refund(refundedOrder.id);
+
+      await expect(
+        service.simulatePayment(refundedOrder.id, { outcome: 'SUCCESS' }),
+      ).rejects.toThrow(ConflictException);
+
+      expirationQueue.remove.mockRejectedValueOnce(new Error('Redis blip'));
+      const resilientOrder = await service.create({
+        customerEmail: 'alice@example.co.uk',
+        items: [{ productId: 'prod_desk_1', quantity: 1 }],
+      });
+      const paid = await service.simulatePayment(resilientOrder.id, {
+        outcome: 'SUCCESS',
+      });
+      expect(paid.paymentStatus).toBe('PAID');
+      expect(paid.orderStatus).toBe('CONFIRMED');
+    });
   });
 
   describe('refund', () => {
-    it('refunds a PAID order, restores stock, and rejects double refund', async () => {
+    it('refunds a PAID multi-item order (including backorderable), restores all stock, and rejects double refund', async () => {
       const created = await service.create({
         customerEmail: 'alice@example.co.uk',
-        items: [{ productId: 'prod_desk_1', quantity: 2 }],
+        items: [
+          { productId: 'prod_desk_1', quantity: 2 },
+          { productId: 'prod_chair_1', quantity: 3 },
+        ],
       });
       await service.simulatePayment(created.id, { outcome: 'SUCCESS' });
 
@@ -234,19 +409,41 @@ describe('OrdersService (PGlite Integration)', () => {
         .select()
         .from(productsTable)
         .where(eq(productsTable.id, 'prod_desk_1'));
+      const [chair] = await ctx.db
+        .select()
+        .from(productsTable)
+        .where(eq(productsTable.id, 'prod_chair_1'));
       expect(desk.inStock).toBe(5);
+      expect(chair.inStock).toBe(0);
 
       await expect(service.refund(created.id)).rejects.toThrow(
         ConflictException,
       );
     });
 
-    it('rejects refunding an unpaid order', async () => {
+    it('rejects refunding unpaid, failed, expired, or non-existent orders', async () => {
+      await expect(
+        service.refund('00000000-0000-4000-8000-000000000000'),
+      ).rejects.toThrow(NotFoundException);
+
       const created = await service.create({
         customerEmail: 'alice@example.co.uk',
         items: [{ productId: 'prod_desk_1', quantity: 1 }],
       });
 
+      await expect(service.refund(created.id)).rejects.toThrow(
+        ConflictException,
+      );
+
+      await service.simulatePayment(created.id, { outcome: 'FAILURE' });
+      await expect(service.refund(created.id)).rejects.toThrow(
+        ConflictException,
+      );
+
+      await ctx.db
+        .update(ordersTable)
+        .set({ orderStatus: 'CANCELLED', paymentStatus: 'EXPIRED' })
+        .where(eq(ordersTable.id, created.id));
       await expect(service.refund(created.id)).rejects.toThrow(
         ConflictException,
       );

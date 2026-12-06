@@ -80,6 +80,13 @@ export async function createTestDb(): Promise<TestDbContext> {
         discountPercentage: 10,
         category: null,
       },
+      {
+        customerId: 'cust_ie_1',
+        code: 'TECH20',
+        expired: false,
+        discountPercentage: 20,
+        category: 'electronics',
+      },
     ]);
 
     await db.insert(productsTable).values([
@@ -104,6 +111,16 @@ export async function createTestDb(): Promise<TestDbContext> {
         eurMinor: 34_900,
       },
       {
+        id: 'prod_monitor_1',
+        name: '27-inch 4K IPS Monitor',
+        shortDescription: '4K USB-C display',
+        inStock: 2,
+        allowSellingWhenOutOfStock: false,
+        category: 'electronics',
+        gbpMinor: 38_000,
+        eurMinor: 44_000,
+      },
+      {
         id: 'prod_uk_plug_1',
         name: 'UK Smart Power Strip',
         shortDescription: 'GBP-only product',
@@ -112,6 +129,16 @@ export async function createTestDb(): Promise<TestDbContext> {
         category: 'electronics',
         gbpMinor: 3_500,
         eurMinor: null,
+      },
+      {
+        id: 'prod_notebook_1',
+        name: 'Hardcover Dot Notebook',
+        shortDescription: 'Uncategorized out-of-stock item',
+        inStock: 0,
+        allowSellingWhenOutOfStock: false,
+        category: null,
+        gbpMinor: 1_500,
+        eurMinor: 1_800,
       },
     ]);
   }
