@@ -28,12 +28,18 @@
     "infra:up": "docker compose up -d --wait",
     "infra:down": "docker compose down",
     "infra:reset": "docker compose down -v && docker compose up -d --wait && npm run db:setup",
-    "lint": "npm run lint -w packages/server && npm run lint -w packages/client"
+    "lint": "npm run lint -w packages/server && npm run lint -w packages/client",
+    "lint:deps": "npm run lint:deps:shared && npm run lint:deps:server && npm run lint:deps:client && npm run lint:deps:e2e",
+    "lint:deps:shared": "depcruise packages/shared --config .dependency-cruiser.cjs --ts-config packages/shared/tsconfig.json",
+    "lint:deps:server": "depcruise packages/server/src --config .dependency-cruiser.cjs --ts-config packages/server/tsconfig.json",
+    "lint:deps:client": "depcruise packages/client --config .dependency-cruiser.cjs --ts-config packages/client/tsconfig.json",
+    "lint:deps:e2e": "depcruise packages/e2e --config .dependency-cruiser.cjs"
   },
   "keywords": [],
   "author": "Mykola Lebid",
   "license": "MIT",
   "devDependencies": {
-    "concurrently": "^10.1.0"
+    "concurrently": "^10.1.0",
+    "dependency-cruiser": "^18.9.0"
   }
 }

@@ -12,3 +12,4 @@ packages/e2e/test-results
 **/*.e2e-spec.ts
 **/*.pg-spec.ts
 **/vitest.config.*
+.dependency-cruiser.*
