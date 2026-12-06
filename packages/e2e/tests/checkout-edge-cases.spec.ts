@@ -1,7 +1,36 @@
 import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { eq } from "drizzle-orm";
 import { productsTable } from "shared/db";
 import { e2eDb, resetAndSeedDb } from "../helpers/db";
+
+async function expectNoHorizontalOverflow(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const overflowPx = Math.max(
+          0,
+          document.documentElement.scrollWidth - window.innerWidth,
+        );
+        const offenders =
+          overflowPx > 0
+            ? Array.from(document.querySelectorAll("*"))
+                .filter(
+                  (el) =>
+                    el.getBoundingClientRect().right > window.innerWidth + 1,
+                )
+                .slice(0, 5)
+                .map((el) => ({
+                  tag: el.tagName.toLowerCase(),
+                  right: Math.round(el.getBoundingClientRect().right),
+                  text: el.textContent?.trim().slice(0, 35) ?? "",
+                }))
+            : [];
+        return { overflowPx, offenders };
+      }),
+    )
+    .toEqual({ overflowPx: 0, offenders: [] });
+}
 
 test.beforeEach(async () => {
   await resetAndSeedDb();
@@ -17,8 +46,8 @@ test("handles unknown customer lookup, out-of-stock guard, backorder checkout, a
     .getByPlaceholder("Enter customer email (e.g. alice@example.co.uk)")
     .fill("nonexistent@example.com");
   await page.getByRole("button", { name: "Lookup" }).click();
-  await expect(page.getByRole("alert")).toContainText(
-    'Customer with email "nonexistent@example.com" does not exist',
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(
+    'Customer with email "nonexistent@example.com" not found',
   );
   await expect(
     page.getByRole("button", { name: "Place Order" }),
@@ -32,22 +61,28 @@ test("handles unknown customer lookup, out-of-stock guard, backorder checkout, a
     has: page.getByRole("heading", { name: "Hardcover Dot Notebook" }),
   });
   await expect(notebookCard.getByText("Out of stock")).toBeVisible();
-  await expect(notebookCard.getByRole("button", { name: "Add" })).toBeDisabled();
+  await expect(
+    notebookCard.getByRole("button", { name: "Add" }),
+  ).toBeDisabled();
 
   const chairCard = page.locator("div.rounded-box").filter({
     has: page.getByRole("heading", { name: "Ergonomic Mesh Chair" }),
   });
-  await expect(
-    chairCard.getByText("Backorderable (0 in stock)"),
-  ).toBeVisible();
+  await expect(chairCard.getByText("Backorderable (0 in stock)")).toBeVisible();
   await chairCard.getByRole("button", { name: "Add" }).click();
-  await chairCard.getByRole("button", { name: "Increase Ergonomic Mesh Chair" }).click();
+  await chairCard
+    .getByRole("button", { name: "Increase Ergonomic Mesh Chair" })
+    .click();
 
   // 3. Expired coupon OLD10 is disabled; apply valid FURNITURE15, then swap cart to electronics
   await expect(page.getByRole("button", { name: /OLD10/ })).toBeDisabled();
 
-  await chairCard.getByRole("button", { name: "Decrease Ergonomic Mesh Chair" }).click();
-  await chairCard.getByRole("button", { name: "Decrease Ergonomic Mesh Chair" }).click();
+  await chairCard
+    .getByRole("button", { name: "Decrease Ergonomic Mesh Chair" })
+    .click();
+  await chairCard
+    .getByRole("button", { name: "Decrease Ergonomic Mesh Chair" })
+    .click();
 
   const plugCard = page.locator("div.rounded-box").filter({
     has: page.getByRole("heading", { name: "UK Smart Power Strip" }),
@@ -66,7 +101,9 @@ test("handles unknown customer lookup, out-of-stock guard, backorder checkout, a
 
   // Recover via "Remove coupon", switch back to backorderable chair, and submit order
   await page.getByRole("button", { name: "Remove coupon" }).click();
-  await plugCard.getByRole("button", { name: "Decrease UK Smart Power Strip" }).click();
+  await plugCard
+    .getByRole("button", { name: "Decrease UK Smart Power Strip" })
+    .click();
   await chairCard.getByRole("button", { name: "Add" }).click();
 
   await expect(page.getByRole("button", { name: "Place Order" })).toBeEnabled();
@@ -92,10 +129,7 @@ test("maintains usable checkout and order detail layout on a mobile viewport", a
   });
   await monitorCard.getByRole("button", { name: "Add" }).click();
 
-  const checkoutOverflow = await page.evaluate(
-    () => document.documentElement.scrollWidth <= window.innerWidth,
-  );
-  expect(checkoutOverflow).toBe(true);
+  await expectNoHorizontalOverflow(page);
 
   const placeOrderBtn = page.getByRole("button", { name: "Place Order" });
   await placeOrderBtn.scrollIntoViewIfNeeded();
@@ -107,8 +141,5 @@ test("maintains usable checkout and order detail layout on a mobile viewport", a
     page.getByRole("button", { name: "Simulate Payment Success" }),
   ).toBeVisible();
 
-  const detailOverflow = await page.evaluate(
-    () => document.documentElement.scrollWidth <= window.innerWidth,
-  );
-  expect(detailOverflow).toBe(true);
+  await expectNoHorizontalOverflow(page);
 });
