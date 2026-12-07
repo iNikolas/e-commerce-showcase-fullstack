@@ -8,7 +8,8 @@ import type {
 } from "shared/schemas";
 import { fetchWithError } from "shared/utils";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api";
 
 export const api = {
   getProducts: () =>

@@ -17,6 +17,8 @@ async function bootstrap() {
   });
   app.useGlobalPipes(new StandardSchemaValidationPipe());
 
+  app.setGlobalPrefix('api');
+
   const swaggerConfig = new DocumentBuilder()
     .setTitle('Fena Orders API')
     .setDescription('E-commerce Orders module API')
