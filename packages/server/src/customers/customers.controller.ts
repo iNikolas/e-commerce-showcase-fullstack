@@ -7,7 +7,9 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import {
+  ApiErrorResponseSchema,
   CustomerLookupQuerySchema,
+  CustomerResponseSchema,
   type CustomerLookupQuery,
   type CustomerResponse,
 } from 'shared/schemas';
@@ -20,9 +22,18 @@ export class CustomersController {
 
   @Get('lookup')
   @ApiOperation({ summary: 'Look up a customer by email address' })
-  @ApiOkResponse({ description: 'Customer profile, currency, and coupons' })
-  @ApiBadRequestResponse({ description: 'Invalid email format' })
-  @ApiNotFoundResponse({ description: 'Customer not found' })
+  @ApiOkResponse({
+    description: 'Customer profile, currency, and coupons',
+    standardSchema: CustomerResponseSchema,
+  })
+  @ApiBadRequestResponse({
+    description: 'Invalid email format',
+    standardSchema: ApiErrorResponseSchema,
+  })
+  @ApiNotFoundResponse({
+    description: 'Customer not found',
+    standardSchema: ApiErrorResponseSchema,
+  })
   lookup(
     @Query({ schema: CustomerLookupQuerySchema }) query: CustomerLookupQuery,
   ): Promise<CustomerResponse> {

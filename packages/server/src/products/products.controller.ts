@@ -1,6 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { ProductResponse } from 'shared/schemas';
+import { ProductResponseSchema, type ProductResponse } from 'shared/schemas';
 import { ProductsService } from './products.service';
 
 @ApiTags('products')
@@ -10,7 +10,11 @@ export class ProductsController {
 
   @Get()
   @ApiOperation({ summary: 'List all products' })
-  @ApiOkResponse({ description: 'Returns all products with pricing and stock' })
+  @ApiOkResponse({
+    description: 'Returns all products with pricing and stock',
+    standardSchema: ProductResponseSchema,
+    isArray: true,
+  })
   findAll(): Promise<ProductResponse[]> {
     return this.productsService.findAll();
   }

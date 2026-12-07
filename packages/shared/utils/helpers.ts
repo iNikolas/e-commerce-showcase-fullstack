@@ -1,33 +1,3 @@
-interface FetchWithErrorOptions extends RequestInit {
-  timeout?: number;
-}
-
-async function safeJsonParse<T>(response: Response): Promise<T> {
-  const contentType = response.headers.get("content-type");
-  const isJson = contentType?.includes("application/json");
-  const text = await response.text();
-
-  if (!text || text.trim() === "") {
-    throw new Error(`Empty response received (Content-Type: ${contentType})`);
-  }
-
-  try {
-    return JSON.parse(text);
-  } catch {
-    if (isJson) {
-      throw new Error(
-        `Invalid JSON response from server (Content-Type: ${contentType})`,
-      );
-    }
-
-    const preview = text.substring(0, 200);
-    throw new Error(
-      `Non-JSON response received (Content-Type: ${contentType || "unknown"}). ` +
-        `Preview: ${preview}${text.length > 200 ? "..." : ""}`,
-    );
-  }
-}
-
 export function extractErrorMessage(
   error: unknown,
   fallback = "Unknown Error",
