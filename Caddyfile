@@ -2,14 +2,23 @@
 	encode gzip zstd
 
 	handle /api/docs* {
-		reverse_proxy api:4000
+		reverse_proxy api:4000 {
+			lb_try_duration 10s
+			lb_try_interval 500ms
+		}
 	}
 
 	handle_path /api/* {
-		reverse_proxy api:4000
+		reverse_proxy api:4000 {
+			lb_try_duration 10s
+			lb_try_interval 500ms
+		}
 	}
 
 	handle {
-		reverse_proxy client:3000
+		reverse_proxy client:3000 {
+			lb_try_duration 10s
+			lb_try_interval 500ms
+		}
 	}
 }

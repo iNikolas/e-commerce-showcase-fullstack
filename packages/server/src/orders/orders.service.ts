@@ -32,6 +32,19 @@ import {
   type OrderExpirationJobPayload,
 } from '../queues/queues.constants';
 
+function isIdempotencyConflict(err: unknown): boolean {
+  const e = err as {
+    code?: string;
+    constraint?: string;
+    cause?: { code?: string; constraint?: string };
+  };
+  const code = e?.code ?? e?.cause?.code;
+  const constraint = e?.constraint ?? e?.cause?.constraint;
+  return (
+    code === '23505' && (!constraint || constraint.includes('idempotency'))
+  );
+}
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -44,7 +57,27 @@ export class OrdersService {
     private readonly emailQueue: Queue<OrderEmailJobPayload>,
   ) {}
 
-  async create(input: CreateOrderInput): Promise<OrderDetailsResponse> {
+  async create(
+    input: CreateOrderInput,
+    idempotencyKey?: string,
+  ): Promise<OrderDetailsResponse> {
+    const normalizedKey = idempotencyKey?.trim() || null;
+    if (normalizedKey && normalizedKey.length > 128) {
+      throw new BadRequestException(
+        'Idempotency-Key must be at most 128 characters',
+      );
+    }
+
+    if (normalizedKey) {
+      const [existing] = await this.db
+        .select({ id: ordersTable.id })
+        .from(ordersTable)
+        .where(eq(ordersTable.idempotencyKey, normalizedKey));
+      if (existing) {
+        return this.findOne(existing.id);
+      }
+    }
+
     const normalizedEmail = input.customerEmail.trim().toLowerCase();
 
     // Merge duplicate productIds in the same cart
@@ -59,162 +92,187 @@ export class OrdersService {
     // Sort IDs to acquire FOR UPDATE locks in a deterministic order (prevents deadlocks)
     const sortedProductIds = Array.from(quantityByProductId.keys()).sort();
 
-    const orderId = await this.db.transaction(async (tx) => {
-      const customer = await tx.query.customersTable.findFirst({
-        where: eq(sql`lower(${customersTable.email})`, normalizedEmail),
-        with: { discountCoupons: true },
-      });
-
-      if (!customer) {
-        throw new NotFoundException(
-          `Customer with email "${input.customerEmail}" does not exist`,
-        );
-      }
-
-      // Validate optional coupon
-      let appliedCoupon: (typeof customer.discountCoupons)[number] | null =
-        null;
-      if (input.couponCode) {
-        const normalizedCode = input.couponCode.trim().toUpperCase();
-        appliedCoupon =
-          customer.discountCoupons.find(
-            (c) => c.code.toUpperCase() === normalizedCode,
-          ) ?? null;
-
-        if (!appliedCoupon) {
-          throw new BadRequestException(
-            `Coupon "${input.couponCode}" is not available for this customer`,
-          );
-        }
-
-        if (appliedCoupon.expired) {
-          throw new BadRequestException(
-            `Coupon "${appliedCoupon.code}" has expired`,
-          );
-        }
-      }
-
-      // Lock product rows before checking and deducting stock
-      const products = await tx
-        .select()
-        .from(productsTable)
-        .where(inArray(productsTable.id, sortedProductIds))
-        .orderBy(asc(productsTable.id))
-        .for('update');
-
-      if (products.length !== sortedProductIds.length) {
-        const foundIds = new Set(products.map((p) => p.id));
-        const missingIds = sortedProductIds.filter((id) => !foundIds.has(id));
-        throw new NotFoundException(
-          `Products not found: ${missingIds.join(', ')}`,
-        );
-      }
-
-      const productById = new Map(products.map((p) => [p.id, p]));
-
-      const pricingInputs = sortedProductIds.map((productId) => {
-        const product = productById.get(productId)!;
-        const quantity = quantityByProductId.get(productId)!;
-
-        const unitPriceMinor = getUnitPriceForCurrency(
-          { gbpMinor: product.gbpMinor, eurMinor: product.eurMinor },
-          customer.orderCurrency,
-        );
-
-        if (unitPriceMinor === null) {
-          throw new BadRequestException(
-            `Product "${product.name}" is not available in ${customer.orderCurrency}`,
-          );
-        }
-
-        if (!product.allowSellingWhenOutOfStock && product.inStock < quantity) {
-          throw new BadRequestException(
-            `Insufficient stock for "${product.name}" (available: ${product.inStock}, requested: ${quantity})`,
-          );
-        }
-
-        return {
-          productId: product.id,
-          unitPriceMinor,
-          quantity,
-          category: product.category,
-        };
-      });
-
-      let breakdown;
-      try {
-        breakdown = calculateOrderPricing({
-          items: pricingInputs,
-          deliveryCountry: customer.deliveryCountry,
-          coupon: appliedCoupon,
+    let orderId: string;
+    try {
+      orderId = await this.db.transaction(async (tx) => {
+        const customer = await tx.query.customersTable.findFirst({
+          where: eq(sql`lower(${customersTable.email})`, normalizedEmail),
+          with: { discountCoupons: true },
         });
-      } catch (err) {
-        throw new BadRequestException(
-          err instanceof Error ? err.message : 'Invalid pricing calculation',
-        );
-      }
 
-      // Reserve stock
-      for (const productId of sortedProductIds) {
-        const quantity = quantityByProductId.get(productId)!;
-        await tx
-          .update(productsTable)
-          .set({ inStock: sql`${productsTable.inStock} - ${quantity}` })
-          .where(eq(productsTable.id, productId));
-      }
+        if (!customer) {
+          throw new NotFoundException(
+            `Customer with email "${input.customerEmail}" does not exist`,
+          );
+        }
 
-      const now = new Date();
-      const expiresAt = new Date(now.getTime() + env.orderExpirationMs);
+        // Validate optional coupon
+        let appliedCoupon: (typeof customer.discountCoupons)[number] | null =
+          null;
+        if (input.couponCode) {
+          const normalizedCode = input.couponCode.trim().toUpperCase();
+          appliedCoupon =
+            customer.discountCoupons.find(
+              (c) => c.code.toUpperCase() === normalizedCode,
+            ) ?? null;
 
-      const [order] = await tx
-        .insert(ordersTable)
-        .values({
-          customerId: customer.id,
-          deliveryCountry: customer.deliveryCountry,
-          currency: customer.orderCurrency,
-          appliedCouponCode: breakdown.appliedCouponCode,
-          subtotalMinor: breakdown.subtotalMinor,
-          discountMinor: breakdown.discountMinor,
-          vatRatePercent: breakdown.vatRatePercent,
-          vatMinor: breakdown.vatMinor,
-          totalMinor: breakdown.totalMinor,
-          orderStatus: 'PENDING',
-          paymentStatus: 'PENDING',
-          expiresAt,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning({ id: ordersTable.id });
+          if (!appliedCoupon) {
+            throw new BadRequestException(
+              `Coupon "${input.couponCode}" is not available for this customer`,
+            );
+          }
 
-      await tx.insert(orderItemsTable).values(
-        breakdown.lines.map((line) => {
-          const product = productById.get(line.productId)!;
+          if (appliedCoupon.expired) {
+            throw new BadRequestException(
+              `Coupon "${appliedCoupon.code}" has expired`,
+            );
+          }
+        }
+
+        // Lock product rows before checking and deducting stock
+        const products = await tx
+          .select()
+          .from(productsTable)
+          .where(inArray(productsTable.id, sortedProductIds))
+          .orderBy(asc(productsTable.id))
+          .for('update');
+
+        if (products.length !== sortedProductIds.length) {
+          const foundIds = new Set(products.map((p) => p.id));
+          const missingIds = sortedProductIds.filter((id) => !foundIds.has(id));
+          throw new NotFoundException(
+            `Products not found: ${missingIds.join(', ')}`,
+          );
+        }
+
+        const productById = new Map(products.map((p) => [p.id, p]));
+
+        const pricingInputs = sortedProductIds.map((productId) => {
+          const product = productById.get(productId)!;
+          const quantity = quantityByProductId.get(productId)!;
+
+          const unitPriceMinor = getUnitPriceForCurrency(
+            { gbpMinor: product.gbpMinor, eurMinor: product.eurMinor },
+            customer.orderCurrency,
+          );
+
+          if (unitPriceMinor === null) {
+            throw new BadRequestException(
+              `Product "${product.name}" is not available in ${customer.orderCurrency}`,
+            );
+          }
+
+          if (
+            !product.allowSellingWhenOutOfStock &&
+            product.inStock < quantity
+          ) {
+            throw new BadRequestException(
+              `Insufficient stock for "${product.name}" (available: ${product.inStock}, requested: ${quantity})`,
+            );
+          }
+
           return {
-            orderId: order.id,
             productId: product.id,
-            productNameSnapshot: product.name,
-            categorySnapshot: product.category,
-            unitPriceMinorSnapshot: line.unitPriceMinor,
-            quantity: line.quantity,
-            lineSubtotalMinor: line.lineSubtotalMinor,
-            lineDiscountMinor: line.lineDiscountMinor,
+            unitPriceMinor,
+            quantity,
+            category: product.category,
           };
-        }),
+        });
+
+        let breakdown: ReturnType<typeof calculateOrderPricing>;
+        try {
+          breakdown = calculateOrderPricing({
+            items: pricingInputs,
+            deliveryCountry: customer.deliveryCountry,
+            coupon: appliedCoupon,
+          });
+        } catch (err) {
+          throw new BadRequestException(
+            err instanceof Error ? err.message : 'Invalid pricing calculation',
+          );
+        }
+
+        // Reserve stock
+        for (const productId of sortedProductIds) {
+          const quantity = quantityByProductId.get(productId)!;
+          await tx
+            .update(productsTable)
+            .set({ inStock: sql`${productsTable.inStock} - ${quantity}` })
+            .where(eq(productsTable.id, productId));
+        }
+
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + env.orderExpirationMs);
+
+        const [order] = await tx
+          .insert(ordersTable)
+          .values({
+            customerId: customer.id,
+            deliveryCountry: customer.deliveryCountry,
+            currency: customer.orderCurrency,
+            appliedCouponCode: breakdown.appliedCouponCode,
+            subtotalMinor: breakdown.subtotalMinor,
+            discountMinor: breakdown.discountMinor,
+            vatRatePercent: breakdown.vatRatePercent,
+            vatMinor: breakdown.vatMinor,
+            totalMinor: breakdown.totalMinor,
+            orderStatus: 'PENDING',
+            paymentStatus: 'PENDING',
+            expiresAt,
+            createdAt: now,
+            updatedAt: now,
+            idempotencyKey: normalizedKey,
+          })
+          .returning({ id: ordersTable.id });
+
+        await tx.insert(orderItemsTable).values(
+          breakdown.lines.map((line) => {
+            const product = productById.get(line.productId)!;
+            return {
+              orderId: order.id,
+              productId: product.id,
+              productNameSnapshot: product.name,
+              categorySnapshot: product.category,
+              unitPriceMinorSnapshot: line.unitPriceMinor,
+              quantity: line.quantity,
+              lineSubtotalMinor: line.lineSubtotalMinor,
+              lineDiscountMinor: line.lineDiscountMinor,
+            };
+          }),
+        );
+
+        return order.id;
+      });
+    } catch (err) {
+      if (normalizedKey && isIdempotencyConflict(err)) {
+        const [existing] = await this.db
+          .select({ id: ordersTable.id })
+          .from(ordersTable)
+          .where(eq(ordersTable.idempotencyKey, normalizedKey));
+        if (existing) {
+          return this.findOne(existing.id);
+        }
+      }
+      throw err;
+    }
+
+    // Schedule delayed expiration independently of browser/API lifecycle;
+    // a transient Redis error must not fail a committed order (reconciliation sweep handles it)
+    try {
+      await this.expirationQueue.add(
+        'expire-order',
+        { orderId },
+        {
+          jobId: `expire-${orderId}`,
+          delay: env.orderExpirationMs,
+          removeOnComplete: true,
+        },
       );
-
-      return order.id;
-    });
-
-    // Schedule delayed expiration independently of browser/API lifecycle
-    await this.expirationQueue.add(
-      'expire-order',
-      { orderId },
-      {
-        jobId: `expire-${orderId}`,
-        delay: env.orderExpirationMs,
-        removeOnComplete: true,
-      },
-    );
+    } catch (err) {
+      this.logger.warn(
+        `Failed to enqueue expiration for order ${orderId}; reconciliation sweep will handle it: ${String(err)}`,
+      );
+    }
 
     return this.findOne(orderId);
   }

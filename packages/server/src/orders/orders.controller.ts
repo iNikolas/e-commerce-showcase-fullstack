@@ -1,5 +1,6 @@
 import {
   Body,
+  Headers,
   Controller,
   Get,
   HttpCode,
@@ -41,8 +42,9 @@ export class OrdersController {
   @ApiNotFoundResponse({ description: 'Customer or product not found' })
   create(
     @Body({ schema: CreateOrderSchema }) body: CreateOrderInput,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<OrderDetailsResponse> {
-    return this.ordersService.create(body);
+    return this.ordersService.create(body, idempotencyKey);
   }
 
   @Get()

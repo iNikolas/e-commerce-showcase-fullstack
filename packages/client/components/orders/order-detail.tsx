@@ -24,6 +24,7 @@ import {
   OrderStatusBadge,
   PaymentStatusBadge,
 } from "./status-badges";
+import { ApiError } from "shared/utils";
 
 function formatDateTime(iso: string): string {
   return new Intl.DateTimeFormat("en-GB", {
@@ -47,6 +48,11 @@ export function OrderDetail({ orderId }: { orderId: string }) {
     queryKey: queryKeys.order(orderId),
     queryFn: () => api.getOrder(orderId),
     refetchInterval: (query) => {
+      if (query.state.status === "error") {
+        const err = query.state.error;
+        return !(err instanceof ApiError) || err.isTransient ? 5_000 : false;
+      }
+
       const current = query.state.data;
       if (!current) return false;
       const awaitingPaymentOrExpiry =
@@ -55,6 +61,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       const awaitingEmail = current.emailLogs.some(
         (log) => log.status === "QUEUED",
       );
+
       return awaitingPaymentOrExpiry || awaitingEmail ? 2_500 : false;
     },
   });
@@ -71,6 +78,11 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       queryClient.setQueryData(queryKeys.order(orderId), updatedOrder);
       await queryClient.invalidateQueries({ queryKey: queryKeys.orders });
     },
+    onError: () => {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.order(orderId),
+      });
+    },
   });
 
   const refundMutation = useMutation({
@@ -81,6 +93,11 @@ export function OrderDetail({ orderId }: { orderId: string }) {
         queryClient.invalidateQueries({ queryKey: queryKeys.orders }),
         queryClient.invalidateQueries({ queryKey: queryKeys.products }),
       ]);
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.order(orderId),
+      });
     },
   });
 
@@ -94,7 +111,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
     );
   }
 
-  if (isError || !order) {
+  if (!order) {
     return (
       <div className="flex flex-col gap-4">
         <Link href="/orders" className="btn btn-sm btn-ghost self-start">
@@ -120,9 +137,23 @@ export function OrderDetail({ orderId }: { orderId: string }) {
 
   return (
     <div className="flex flex-col gap-6">
+      {isError && (
+        <div role="alert" className="alert alert-warning">
+          <span>
+            Connection temporarily interrupted. Retrying automatically…
+          </span>
+          <button
+            type="button"
+            className="btn btn-xs"
+            onClick={() => refetch()}
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {/* Top Bar */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1 min-w-0">
           <Link
             href="/orders"
             className="link link-hover text-xs inline-flex items-center gap-1 opacity-70 mb-1"
@@ -131,8 +162,8 @@ export function OrderDetail({ orderId }: { orderId: string }) {
             All Orders
           </Link>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-bold font-mono tracking-tight">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <h1 className="text-xl font-bold font-mono tracking-tight break-all">
               {order.id}
             </h1>
             <OrderStatusBadge status={order.orderStatus} />
@@ -304,7 +335,7 @@ export function OrderDetail({ orderId }: { orderId: string }) {
       {/* Main Content Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Line Items & Breakdown */}
-        <section className="card bg-base-100 border border-base-300 shadow-xs lg:col-span-8">
+        <section className="card bg-base-100 border border-base-300 shadow-xs lg:col-span-8 min-w-0">
           <div className="card-body gap-4">
             <h2 className="card-title text-base">Order Items</h2>
 

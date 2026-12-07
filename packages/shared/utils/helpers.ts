@@ -103,65 +103,87 @@ export function extractErrorMessage(
   return fallback;
 }
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number | null,
+    public readonly isTimeout = false,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+
+  get isTransient(): boolean {
+    return (
+      this.isTimeout ||
+      this.status === null ||
+      this.status === 429 ||
+      this.status >= 500
+    );
+  }
+}
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+
 export async function fetchWithError<T>(
   url: string,
-  { body, headers, timeout = 30000, ...options }: FetchWithErrorOptions = {},
+  options: RequestInit & { timeout?: number } = {},
 ): Promise<T> {
+  const {
+    timeout = DEFAULT_TIMEOUT_MS,
+    signal,
+    headers,
+    ...fetchOptions
+  } = options;
   const controller = new AbortController();
-  let timeoutId: NodeJS.Timeout | null = null;
+  const onExternalAbort = () => controller.abort();
+  signal?.addEventListener("abort", onExternalAbort, { once: true });
 
-  if (timeout > 0) {
-    timeoutId = setTimeout(() => controller.abort(), timeout);
+  const timer = setTimeout(() => controller.abort(), timeout);
+
+  const mergedHeaders = new Headers(headers);
+  if (!mergedHeaders.has("Content-Type")) {
+    mergedHeaders.set("Content-Type", "application/json");
   }
 
   try {
     const response = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...headers },
-      body,
+      ...fetchOptions,
+      headers: mergedHeaders,
       credentials: "include",
       signal: controller.signal,
-      ...options,
     });
 
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
-
     if (!response.ok) {
-      const { status } = response;
-
-      let data: unknown;
-      try {
-        data = await safeJsonParse(response);
-      } catch (parseError) {
-        throw new Error(
-          `HTTP ${status}: ${response.statusText}. ${parseError instanceof Error ? parseError.message : "Failed to parse response"}`,
+      const fallback = `HTTP ${response.status}: ${response.statusText}`;
+      const contentType = response.headers.get("content-type") ?? "";
+      if (contentType.includes("application/json")) {
+        const body = await response.json().catch(() => null);
+        throw new ApiError(
+          extractErrorMessage(body, fallback),
+          response.status,
         );
       }
-
-      const errorMessage = extractErrorMessage(
-        data,
-        `HTTP ${status}: ${response.statusText}`,
-      );
-
-      throw new Error(errorMessage);
+      throw new ApiError(fallback, response.status);
     }
 
-    const data = await safeJsonParse<T>(response);
-
-    return data;
-  } catch (error) {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
-
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new Error(
-        `Request timeout: The request to ${url} took longer than ${timeout}ms and was aborted. ` +
-          `Please try again or contact support if this persists.`,
+    return (await response.json()) as T;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new ApiError(
+        `Request timeout: The request to ${url} timed out after ${timeout}ms`,
+        null,
+        true,
       );
     }
-
-    throw error;
+    throw new ApiError(
+      extractErrorMessage(err, "Network request failed"),
+      null,
+      false,
+    );
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onExternalAbort);
   }
 }

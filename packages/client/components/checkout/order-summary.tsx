@@ -27,6 +27,7 @@ export function OrderSummary() {
   const customer = useCheckoutStore((s) => s.customer);
   const quantities = useCheckoutStore((s) => s.quantities);
   const couponCode = useCheckoutStore((s) => s.couponCode);
+  const idempotencyKey = useCheckoutStore((s) => s.idempotencyKey);
   const setQuantity = useCheckoutStore((s) => s.setQuantity);
   const setCouponCode = useCheckoutStore((s) => s.setCouponCode);
   const clearDraft = useCheckoutStore((s) => s.clearDraft);
@@ -95,14 +96,17 @@ export function OrderSummary() {
   const createOrderMutation = useMutation({
     mutationFn: () => {
       if (!customer) throw new Error("Select a customer first");
-      return api.createOrder({
-        customerEmail: customer.email,
-        items: cartEntries.map((entry) => ({
-          productId: entry.product.id,
-          quantity: entry.quantity,
-        })),
-        couponCode: couponCode ?? undefined,
-      });
+      return api.createOrder(
+        {
+          customerEmail: customer.email,
+          items: cartEntries.map((entry) => ({
+            productId: entry.product.id,
+            quantity: entry.quantity,
+          })),
+          couponCode: couponCode ?? undefined,
+        },
+        idempotencyKey,
+      );
     },
     onSuccess: async (order) => {
       clearDraft();

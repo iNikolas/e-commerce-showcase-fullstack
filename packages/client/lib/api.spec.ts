@@ -87,4 +87,25 @@ describe("client API wrapper & queryKeys", () => {
     expect(refundInit.method).toBe("POST");
     expect(refundInit.body).toBeUndefined();
   });
+
+  it("forwards Idempotency-Key when passed to createOrder", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: "ord-1" }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    await api.createOrder(
+      {
+        customerEmail: "alice@example.co.uk",
+        items: [{ productId: "prod_desk_1", quantity: 1 }],
+      },
+      "idem-key-42",
+    );
+
+    const headers = new Headers(fetchSpy.mock.calls[0][1]?.headers);
+    expect(headers.get("content-type")).toBe("application/json");
+    expect(headers.get("idempotency-key")).toBe("idem-key-42");
+  });
 });

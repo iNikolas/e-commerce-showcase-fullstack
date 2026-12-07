@@ -1,4 +1,5 @@
-import { Global, Inject, Module, OnModuleDestroy } from '@nestjs/common';
+import { Global, Inject, Logger, Module } from '@nestjs/common';
+import type { OnApplicationShutdown } from '@nestjs/common';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { dbSchema } from 'shared/db';
@@ -10,7 +11,14 @@ import { DRIZZLE_DB, PG_POOL } from './database.constants';
   providers: [
     {
       provide: PG_POOL,
-      useFactory: () => new Pool({ connectionString: env.databaseUrl }),
+      useFactory: () => {
+        const logger = new Logger('DatabasePool');
+        const pool = new Pool({ connectionString: env.databaseUrl });
+        pool.on('error', (err) =>
+          logger.warn(`Idle PG client error: ${err.message}`),
+        );
+        return pool;
+      },
     },
     {
       provide: DRIZZLE_DB,
@@ -20,12 +28,8 @@ import { DRIZZLE_DB, PG_POOL } from './database.constants';
   ],
   exports: [DRIZZLE_DB, PG_POOL],
 })
-export class DatabaseModule implements OnModuleDestroy {
+export class DatabaseModule implements OnApplicationShutdown {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
-
-  async onModuleDestroy() {
-    await this.pool.end();
-  }
 
   async onApplicationShutdown(): Promise<void> {
     await this.pool.end();

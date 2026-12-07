@@ -19,10 +19,14 @@ export const api = {
       `${API_BASE_URL}/customers/lookup?email=${encodeURIComponent(email.trim())}`,
     ),
 
-  createOrder: (input: CreateOrderInput) =>
+  createOrder: (payload: CreateOrderInput, idempotencyKey?: string) =>
     fetchWithError<OrderDetailsResponse>(`${API_BASE_URL}/orders`, {
       method: "POST",
-      body: JSON.stringify(input),
+      headers: {
+        "Content-Type": "application/json",
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+      },
+      body: JSON.stringify(payload),
     }),
 
   getOrders: () =>

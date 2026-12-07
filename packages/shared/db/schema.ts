@@ -97,6 +97,7 @@ export const ordersTable = pgTable("orders", {
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
+  idempotencyKey: varchar("idempotency_key", { length: 128 }).unique(),
 });
 
 export const orderItemsTable = pgTable("order_items", {

@@ -13,6 +13,7 @@ import {
 import {
   customersTable,
   emailLogsTable,
+  orderItemsTable,
   ordersTable,
   productsTable,
 } from 'shared/db';
@@ -25,6 +26,236 @@ import type {
 import { createTestDb, type TestDbContext } from '../test/pglite.helper';
 import { OrderEmailProcessor } from './order-email.processor';
 import { OrderExpirationProcessor } from './order-expiration.processor';
+import { ReconciliationService } from './reconciliation.service';
+
+describe('ReconciliationService', () => {
+  let ctx: TestDbContext;
+  let emailQueue: { add: ReturnType<typeof vi.fn> };
+  let expirationProcessor: OrderExpirationProcessor;
+  let reconciliation: ReconciliationService;
+
+  async function seedOrder(overrides: {
+    orderStatus?: 'PENDING' | 'CONFIRMED' | 'CANCELLED' | 'REFUNDED';
+    paymentStatus?: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED' | 'REFUNDED';
+    expiresAt: Date;
+  }) {
+    const now = new Date();
+    const [order] = await ctx.db
+      .insert(ordersTable)
+      .values({
+        customerId: 'cust_uk_1',
+        deliveryCountry: 'GB',
+        currency: 'GBP',
+        appliedCouponCode: null,
+        subtotalMinor: 45_000,
+        discountMinor: 0,
+        vatRatePercent: 20,
+        vatMinor: 9_000,
+        totalMinor: 54_000,
+        orderStatus: overrides.orderStatus ?? 'PENDING',
+        paymentStatus: overrides.paymentStatus ?? 'PENDING',
+        expiresAt: overrides.expiresAt,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    return order;
+  }
+
+  beforeAll(async () => {
+    ctx = await createTestDb();
+  });
+
+  afterAll(async () => {
+    await ctx.close();
+  });
+
+  beforeEach(async () => {
+    await ctx.resetAndSeed();
+    emailQueue = { add: vi.fn().mockResolvedValue(undefined) };
+    expirationProcessor = new OrderExpirationProcessor(ctx.db);
+    reconciliation = new ReconciliationService(
+      ctx.db,
+      emailQueue as unknown as Queue<OrderEmailJobPayload>,
+      expirationProcessor,
+    );
+  });
+
+  afterEach(() => {
+    reconciliation.onModuleDestroy();
+    vi.restoreAllMocks();
+  });
+
+  it('expires overdue PENDING orders and leaves future or CONFIRMED orders untouched', async () => {
+    const past = new Date(Date.now() - 60_000);
+    const future = new Date(Date.now() + 300_000);
+
+    const overdue = await seedOrder({ expiresAt: past });
+    await ctx.db.insert(orderItemsTable).values({
+      orderId: overdue.id,
+      productId: 'prod_desk_1',
+      productNameSnapshot: 'Standing Desk Pro',
+      categorySnapshot: 'furniture',
+      unitPriceMinorSnapshot: 45_000,
+      quantity: 2,
+      lineSubtotalMinor: 90_000,
+      lineDiscountMinor: 0,
+    });
+    await ctx.db
+      .update(productsTable)
+      .set({ inStock: 3 })
+      .where(eq(productsTable.id, 'prod_desk_1'));
+
+    const active = await seedOrder({ expiresAt: future });
+    const confirmed = await seedOrder({
+      orderStatus: 'CONFIRMED',
+      paymentStatus: 'PAID',
+      expiresAt: past,
+    });
+
+    await reconciliation.runSweep();
+
+    const [overdueRow] = await ctx.db
+      .select()
+      .from(ordersTable)
+      .where(eq(ordersTable.id, overdue.id));
+    const [activeRow] = await ctx.db
+      .select()
+      .from(ordersTable)
+      .where(eq(ordersTable.id, active.id));
+    const [confirmedRow] = await ctx.db
+      .select()
+      .from(ordersTable)
+      .where(eq(ordersTable.id, confirmed.id));
+    const [desk] = await ctx.db
+      .select({ inStock: productsTable.inStock })
+      .from(productsTable)
+      .where(eq(productsTable.id, 'prod_desk_1'));
+
+    expect(overdueRow.orderStatus).toBe('CANCELLED');
+    expect(overdueRow.paymentStatus).toBe('EXPIRED');
+    expect(desk.inStock).toBe(5);
+    expect(activeRow.orderStatus).toBe('PENDING');
+    expect(confirmedRow.orderStatus).toBe('CONFIRMED');
+  });
+
+  it('re-enqueues only QUEUED emails with 0 attempts older than the cutoff', async () => {
+    const order = await seedOrder({
+      orderStatus: 'CONFIRMED',
+      paymentStatus: 'PAID',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const staleTime = new Date(Date.now() - 60_000);
+    const freshTime = new Date(Date.now() - 5_000);
+
+    const [stuckLog] = await ctx.db
+      .insert(emailLogsTable)
+      .values([
+        {
+          orderId: order.id,
+          recipientEmail: 'alice@example.co.uk',
+          status: 'QUEUED',
+          attempts: 0,
+          createdAt: staleTime,
+        },
+        {
+          orderId: order.id,
+          recipientEmail: 'alice@example.co.uk',
+          status: 'QUEUED',
+          attempts: 0,
+          createdAt: freshTime,
+        },
+        {
+          orderId: order.id,
+          recipientEmail: 'alice@example.co.uk',
+          status: 'QUEUED',
+          attempts: 1,
+          createdAt: staleTime,
+        },
+        {
+          orderId: order.id,
+          recipientEmail: 'alice@example.co.uk',
+          status: 'SENT',
+          attempts: 1,
+          createdAt: staleTime,
+        },
+        {
+          orderId: order.id,
+          recipientEmail: 'alice@example.co.uk',
+          status: 'FAILED',
+          attempts: 5,
+          createdAt: staleTime,
+        },
+      ])
+      .returning();
+
+    await reconciliation.runSweep();
+
+    expect(emailQueue.add).toHaveBeenCalledTimes(1);
+    expect(emailQueue.add).toHaveBeenCalledWith(
+      'send-confirmation',
+      { orderId: order.id, emailLogId: stuckLog.id },
+      {
+        jobId: `email-${stuckLog.id}`,
+        attempts: 5,
+        backoff: { type: 'exponential', delay: 2_000 },
+      },
+    );
+  });
+
+  it('continues processing remaining records if one item fails', async () => {
+    const past = new Date(Date.now() - 60_000);
+    const first = await seedOrder({ expiresAt: past });
+    const second = await seedOrder({ expiresAt: past });
+
+    const processSpy = vi
+      .spyOn(expirationProcessor, 'process')
+      .mockRejectedValueOnce(new Error('transient lock error'))
+      .mockResolvedValueOnce(undefined);
+
+    await expect(reconciliation.runSweep()).resolves.toBeUndefined();
+    expect(processSpy).toHaveBeenCalledTimes(2);
+    expect(
+      processSpy.mock.calls.map(([job]) => job.data.orderId).sort(),
+    ).toEqual([first.id, second.id].sort());
+  });
+
+  it('skips overlapping runSweep calls while a sweep is already running', async () => {
+    const past = new Date(Date.now() - 60_000);
+    await seedOrder({ expiresAt: past });
+
+    let releaseFirst!: () => void;
+    const processSpy = vi
+      .spyOn(expirationProcessor, 'process')
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          }),
+      );
+
+    const firstSweep = reconciliation.runSweep();
+    // Yield so the first sweep starts awaiting expirationProcessor.process
+    await new Promise((r) => setTimeout(r, 10));
+    await reconciliation.runSweep(); // Should no-op while isRunning === true
+
+    releaseFirst();
+    await firstSweep;
+
+    expect(processSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the scheduled interval on onModuleDestroy', () => {
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval');
+    vi.spyOn(reconciliation, 'runSweep').mockResolvedValue(undefined);
+
+    reconciliation.onModuleInit();
+    reconciliation.onModuleDestroy();
+
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('Background Workers (PGlite Integration)', () => {
   let ctx: TestDbContext;

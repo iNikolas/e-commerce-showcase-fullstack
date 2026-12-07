@@ -22,6 +22,161 @@ import type {
 import { createTestDb, type TestDbContext } from '../test/pglite.helper';
 import { OrdersService } from './orders.service';
 
+describe('OrdersService — idempotency & enqueue resilience', () => {
+  let ctx: TestDbContext;
+  let service: OrdersService;
+  let expirationQueue: {
+    add: ReturnType<typeof vi.fn>;
+    remove: ReturnType<typeof vi.fn>;
+  };
+  let emailQueue: { add: ReturnType<typeof vi.fn> };
+
+  const baseInput = {
+    customerEmail: 'alice@example.co.uk',
+    items: [{ productId: 'prod_desk_1', quantity: 2 }],
+  };
+
+  beforeAll(async () => {
+    ctx = await createTestDb();
+  });
+
+  afterAll(async () => {
+    await ctx.close();
+  });
+
+  beforeEach(async () => {
+    await ctx.resetAndSeed();
+    expirationQueue = {
+      add: vi.fn().mockResolvedValue(undefined),
+      remove: vi.fn().mockResolvedValue(undefined),
+    };
+    emailQueue = {
+      add: vi.fn().mockResolvedValue(undefined),
+    };
+    service = new OrdersService(
+      ctx.db,
+      expirationQueue as unknown as Queue<OrderExpirationJobPayload>,
+      emailQueue as unknown as Queue<OrderEmailJobPayload>,
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('rejects Idempotency-Key values longer than 128 characters', async () => {
+    const oversizedKey = 'k'.repeat(129);
+
+    await expect(service.create(baseInput, oversizedKey)).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(expirationQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates sequential retries with the same trimmed Idempotency-Key', async () => {
+    const first = await service.create(baseInput, '  idem-order-1  ');
+    const second = await service.create(baseInput, 'idem-order-1');
+
+    expect(second.id).toBe(first.id);
+    expect(second.totalMinor).toBe(first.totalMinor);
+
+    const allOrders = await ctx.db.select().from(ordersTable);
+    expect(allOrders).toHaveLength(1);
+
+    const [desk] = await ctx.db
+      .select({ inStock: productsTable.inStock })
+      .from(productsTable)
+      .where(eq(productsTable.id, 'prod_desk_1'));
+    expect(desk.inStock).toBe(3); // 5 - 2 once, not twice
+    expect(expirationQueue.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats omitted or whitespace-only keys as distinct orders (nullable UNIQUE)', async () => {
+    const a = await service.create(baseInput);
+    const b = await service.create(baseInput, '   ');
+
+    expect(a.id).not.toBe(b.id);
+    const [desk] = await ctx.db
+      .select({ inStock: productsTable.inStock })
+      .from(productsTable)
+      .where(eq(productsTable.id, 'prod_desk_1'));
+    expect(desk.inStock).toBe(1); // 5 - 2 - 2
+  });
+
+  it('recovers from a concurrent 23505 unique conflict after the pre-check misses', async () => {
+    const key = 'idem-race-23505';
+    let winnerId = '';
+
+    const txSpy = vi
+      .spyOn(ctx.db, 'transaction')
+      .mockImplementationOnce(async () => {
+        // Simulate another request committing the same idempotency_key mid-flight
+        const now = new Date();
+        const [winner] = await ctx.db
+          .insert(ordersTable)
+          .values({
+            customerId: 'cust_uk_1',
+            deliveryCountry: 'GB',
+            currency: 'GBP',
+            appliedCouponCode: null,
+            subtotalMinor: 90_000,
+            discountMinor: 0,
+            vatRatePercent: 20,
+            vatMinor: 18_000,
+            totalMinor: 108_000,
+            orderStatus: 'PENDING',
+            paymentStatus: 'PENDING',
+            expiresAt: new Date(now.getTime() + 600_000),
+            createdAt: now,
+            updatedAt: now,
+            idempotencyKey: key,
+          })
+          .returning({ id: ordersTable.id });
+        winnerId = winner.id;
+
+        throw Object.assign(new Error('Failed query'), {
+          cause: {
+            code: '23505',
+            constraint: 'orders_idempotency_key_unique',
+          },
+        });
+      });
+
+    const result = await service.create(baseInput, key);
+
+    expect(txSpy).toHaveBeenCalledTimes(1);
+    expect(result.id).toBe(winnerId);
+    expect(result.totalMinor).toBe(108_000);
+    // Losing request must not re-enqueue expiration
+    expect(expirationQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('rethrows unrelated 23505 unique constraint violations', async () => {
+    vi.spyOn(ctx.db, 'transaction').mockRejectedValueOnce({
+      code: '23505',
+      constraint: 'orders_pkey',
+    });
+
+    await expect(service.create(baseInput, 'idem-other-err')).rejects.toEqual({
+      code: '23505',
+      constraint: 'orders_pkey',
+    });
+  });
+
+  it('returns the committed order when expirationQueue.add fails (Redis outage)', async () => {
+    expirationQueue.add.mockRejectedValueOnce(new Error('Redis ECONNREFUSED'));
+
+    const created = await service.create(baseInput, 'idem-redis-down');
+
+    expect(created.orderStatus).toBe('PENDING');
+    const [desk] = await ctx.db
+      .select({ inStock: productsTable.inStock })
+      .from(productsTable)
+      .where(eq(productsTable.id, 'prod_desk_1'));
+    expect(desk.inStock).toBe(3);
+  });
+});
+
 describe('OrdersService (PGlite Integration)', () => {
   let ctx: TestDbContext;
   let service: OrdersService;

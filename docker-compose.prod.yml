@@ -59,6 +59,7 @@ services:
         condition: service_healthy
 
   api:
+    stop_grace_period: 15s
     image: ghcr.io/${GHCR_OWNER}/fena-server:${IMAGE_TAG:-latest}
     restart: unless-stopped
     mem_limit: 220m
@@ -93,6 +94,7 @@ services:
       start_period: 15s
 
   worker:
+    stop_grace_period: 15s
     image: ghcr.io/${GHCR_OWNER}/fena-server:${IMAGE_TAG:-latest}
     restart: unless-stopped
     mem_limit: 180m
@@ -113,6 +115,7 @@ services:
         condition: service_healthy
 
   client:
+    stop_grace_period: 15s
     image: ghcr.io/${GHCR_OWNER}/fena-client:${IMAGE_TAG:-latest}
     restart: unless-stopped
     mem_limit: 200m

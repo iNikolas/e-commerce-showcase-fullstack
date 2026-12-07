@@ -345,5 +345,5 @@ describe('OrdersService Concurrency (PostgreSQL SELECT ... FOR UPDATE)', () => {
       expect(customer.abandonedOrdersCount).toBe(1);
       expect(emailLogs).toHaveLength(0);
     }
-  });
+  }); 
 });

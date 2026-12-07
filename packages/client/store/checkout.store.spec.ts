@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
 import type { CustomerResponse } from "shared/schemas";
 import { useCheckoutStore } from "./checkout.store";
 
@@ -39,6 +39,96 @@ const LIAM: CustomerResponse = {
     },
   ],
 };
+
+describe("useCheckoutStore — idempotencyKey rotation", () => {
+  beforeEach(() => {
+    useCheckoutStore.setState({
+      customer: null,
+      quantities: {},
+      couponCode: null,
+    });
+    useCheckoutStore.getState().clearDraft();
+  });
+
+  it("keeps the same idempotencyKey across reads when the draft does not change", () => {
+    const k1 = useCheckoutStore.getState().idempotencyKey;
+    const k2 = useCheckoutStore.getState().idempotencyKey;
+
+    expect(k1.length).toBeGreaterThan(0);
+    expect(k2).toBe(k1);
+  });
+
+  it("rotates idempotencyKey on every draft mutation", () => {
+    const keys: string[] = [useCheckoutStore.getState().idempotencyKey];
+
+    useCheckoutStore.getState().setCustomer(ALICE);
+    keys.push(useCheckoutStore.getState().idempotencyKey);
+
+    useCheckoutStore.getState().incrementItem("prod_desk_1");
+    keys.push(useCheckoutStore.getState().idempotencyKey);
+
+    useCheckoutStore.getState().setQuantity("prod_desk_1", 3);
+    keys.push(useCheckoutStore.getState().idempotencyKey);
+
+    useCheckoutStore.getState().decrementItem("prod_desk_1");
+    keys.push(useCheckoutStore.getState().idempotencyKey);
+
+    useCheckoutStore.getState().setCouponCode("FURNITURE15");
+    keys.push(useCheckoutStore.getState().idempotencyKey);
+
+    useCheckoutStore.getState().clearDraft();
+    keys.push(useCheckoutStore.getState().idempotencyKey);
+
+    expect(new Set(keys).size).toBe(keys.length);
+    // clearDraft clears cart and coupon while keeping selected customer
+    expect(useCheckoutStore.getState().customer).toEqual(ALICE);
+    expect(useCheckoutStore.getState().quantities).toEqual({});
+    expect(useCheckoutStore.getState().couponCode).toBeNull();
+  });
+});
+
+describe("useCheckoutStore — sessionStorage persistence", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("persists and rehydrates draft fields including idempotencyKey", async () => {
+    const backing = new Map<string, string>();
+    const sessionStorageMock: Storage = {
+      get length() {
+        return backing.size;
+      },
+      clear: () => backing.clear(),
+      getItem: (key) => backing.get(key) ?? null,
+      key: (i) => Array.from(backing.keys())[i] ?? null,
+      removeItem: (key) => {
+        backing.delete(key);
+      },
+      setItem: (key, value) => {
+        backing.set(key, value);
+      },
+    };
+
+    vi.stubGlobal("window", { sessionStorage: sessionStorageMock });
+    vi.resetModules();
+
+    const { useCheckoutStore: firstLoad } = await import("./checkout.store");
+    firstLoad.getState().setCustomer(ALICE);
+    firstLoad.getState().incrementItem("prod_desk_1");
+    firstLoad.getState().setCouponCode("FURNITURE15");
+    const savedKey = firstLoad.getState().idempotencyKey;
+
+    // Simulate full page reload by re-importing module against same sessionStorage
+    vi.resetModules();
+    const { useCheckoutStore: reloaded } = await import("./checkout.store");
+
+    expect(reloaded.getState().customer?.email).toBe("alice@example.co.uk");
+    expect(reloaded.getState().quantities).toEqual({ prod_desk_1: 1 });
+    expect(reloaded.getState().couponCode).toBe("FURNITURE15");
+    expect(reloaded.getState().idempotencyKey).toBe(savedKey);
+  });
+});
 
 describe("useCheckoutStore", () => {
   beforeEach(() => {
