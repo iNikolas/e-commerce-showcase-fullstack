@@ -192,10 +192,14 @@
 
     - name: Push schema and run idempotent seed
       ansible.builtin.command:
-        cmd: docker compose --profile migrate run --rm migrator
-        chdir: "{{ app_dir }}"
-      register: migrate_result
+        cmd: docker compose run --rm --pull always migrator
+        chdir: /opt/fena-orders
+      register: migrator_result
       changed_when: true
+
+    - name: Print migrator output
+      ansible.builtin.debug:
+        var: migrator_result.stdout_lines
 
     - name: Start full application stack
       community.docker.docker_compose_v2:
@@ -204,6 +208,12 @@
         remove_orphans: true
         wait: true
         wait_timeout: 90
+
+    - name: Verify live /api/orders endpoint
+      ansible.builtin.uri:
+        url: http://127.0.0.1/api/orders
+        status_code: 200
+        timeout: 15
 
     - name: Log out of GHCR to avoid storing temporary tokens on disk
       community.docker.docker_login:

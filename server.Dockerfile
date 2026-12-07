@@ -33,7 +33,7 @@ COPY --from=builder /app/packages/shared ./packages/shared
 
 ENV NODE_ENV=production
 USER node
-CMD ["sh", "-c", "npm run db:push -w packages/shared -- --force && npm run db:seed -w packages/shared"]
+CMD ["sh", "-eu", "-c", "npm run db:push -w packages/shared -- --force --verbose && npm run db:seed -w packages/shared"]
 
 # 3. Lean production runtime shared by API and BullMQ worker
 FROM base AS runner
