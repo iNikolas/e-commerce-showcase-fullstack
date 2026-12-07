@@ -8,7 +8,7 @@
 		}
 	}
 
-	handle_path /api/* {
+	handle /api/* {
 		reverse_proxy api:4000 {
 			lb_try_duration 10s
 			lb_try_interval 500ms

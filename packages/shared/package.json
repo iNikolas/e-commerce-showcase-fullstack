@@ -8,7 +8,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
-    "db:push:e2e": "DRIZZLE_TARGET=e2e drizzle-kit push --force",
+    "db:push:e2e": "cross-env DRIZZLE_TARGET=e2e drizzle-kit push --force",
     "db:seed": "tsx db/seed.ts"
   },
   "exports": {

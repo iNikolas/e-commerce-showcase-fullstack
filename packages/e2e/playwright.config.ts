@@ -88,7 +88,7 @@ export default defineConfig({
     {
       command: "npm run start:prod",
       cwd: path.resolve(__dirname, "../server"),
-      url: `http://localhost:${API_PORT}/products`,
+      url: `http://localhost:${API_PORT}/api/products`,
       reuseExistingServer: false,
       timeout: 30_000,
       env: {
@@ -110,7 +110,7 @@ export default defineConfig({
       env: {
         ...process.env,
         PORT: String(CLIENT_PORT),
-        NEXT_PUBLIC_API_URL: `http://localhost:${API_PORT}`,
+        NEXT_PUBLIC_API_URL: `http://localhost:${API_PORT}/api`,
       },
     },
   ],
