@@ -131,6 +131,12 @@
         group: "{{ ansible_user }}"
         mode: "0644"
 
+    - name: Compute Caddyfile checksum
+      ansible.builtin.stat:
+        path: /opt/fena-orders/Caddyfile
+        checksum_algorithm: sha256
+      register: caddyfile_stat
+
     - name: Write production .env file
       ansible.builtin.copy:
         dest: "{{ app_dir }}/.env"
@@ -147,6 +153,7 @@
           PUBLIC_ORIGIN={{ public_origin }}
           ORDER_EXPIRATION_MS={{ order_expiration_ms | default('600000') }}
           SIMULATE_EMAIL_FAILURE_ONCE={{ simulate_email_failure_once | default('true') }}
+          CADDYFILE_SHA={{ caddyfile_stat.stat.checksum }}
       no_log: true
 
     - name: Authenticate to GitHub Container Registry

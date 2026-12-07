@@ -143,6 +143,8 @@ services:
     image: caddy:2-alpine
     restart: unless-stopped
     mem_limit: 64m
+    labels:
+      caddyfile.sha256: "${CADDYFILE_SHA:-none}"
     ports:
       - "80:80"
       - "443:443"
