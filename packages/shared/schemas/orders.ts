@@ -53,10 +53,7 @@ export type CreateOrderInput = z.infer<typeof CreateOrderSchema>;
 
 export const SimulatePaymentSchema = z
   .object({
-    outcome: PaymentOutcomeSchema.meta({
-      description: "Simulated payment gateway result",
-      example: "SUCCESS",
-    }),
+    outcome: PaymentOutcomeSchema,
   })
   .meta({
     id: "SimulatePaymentRequest",
@@ -97,11 +94,7 @@ export const DiscountCouponResponseSchema = z
       description: "Percentage discount applied to eligible line items",
       example: 10,
     }),
-    category: ProductCategorySchema.nullable().meta({
-      description:
-        "Product category restriction, or null when valid across all categories",
-      example: "electronics",
-    }),
+    category: ProductCategorySchema.nullable(),
   })
   .meta({
     id: "DiscountCouponResponse",
@@ -126,14 +119,8 @@ export const CustomerResponseSchema = z
       description: "Customer email address",
       example: "alice@example.co.uk",
     }),
-    deliveryCountry: DeliveryCountrySchema.meta({
-      description: "ISO 3166-1 alpha-2 delivery country used to determine VAT",
-      example: "GB",
-    }),
-    orderCurrency: CurrencySchema.meta({
-      description: "ISO 4217 billing currency for the customer",
-      example: "GBP",
-    }),
+    deliveryCountry: DeliveryCountrySchema,
+    orderCurrency: CurrencySchema,
     completedOrdersCount: z.number().int().nonnegative().meta({
       description: "Total paid orders completed by the customer",
       example: 2,
@@ -177,10 +164,7 @@ export const ProductResponseSchema = z
         "Whether orders can still be placed at zero or negative stock",
       example: false,
     }),
-    category: ProductCategorySchema.nullable().meta({
-      description: "Product category, or null for uncategorized items",
-      example: "electronics",
-    }),
+    category: ProductCategorySchema.nullable(),
     priceList: z
       .object({
         gbpMinor: z.number().int().nonnegative().nullable().meta({
@@ -217,10 +201,7 @@ export const OrderItemResponseSchema = z
       description: "Product name snapshot at time of order",
       example: "UK Smart Power Strip",
     }),
-    category: ProductCategorySchema.nullable().meta({
-      description: "Product category snapshot, or null if uncategorized",
-      example: "electronics",
-    }),
+    category: ProductCategorySchema.nullable(),
     unitPriceMinor: z.number().int().nonnegative().meta({
       description: "Unit price in minor currency units",
       example: 3500,
@@ -259,10 +240,7 @@ export const EmailLogResponseSchema = z
       description: "Destination email address",
       example: "alice@example.co.uk",
     }),
-    status: EmailStatusSchema.meta({
-      description: "Current delivery status",
-      example: "SENT",
-    }),
+    status: EmailStatusSchema,
     attempts: z.number().int().nonnegative().meta({
       description: "Number of delivery attempts executed by the worker",
       example: 1,
@@ -306,14 +284,8 @@ export const OrderSummaryResponseSchema = z
       description: "Customer name snapshot",
       example: "Alice Smith",
     }),
-    deliveryCountry: DeliveryCountrySchema.meta({
-      description: "ISO 3166-1 alpha-2 delivery country",
-      example: "GB",
-    }),
-    currency: CurrencySchema.meta({
-      description: "Order billing currency",
-      example: "GBP",
-    }),
+    deliveryCountry: DeliveryCountrySchema,
+    currency: CurrencySchema,
     appliedCouponCode: z.string().nullable().meta({
       description: "Coupon code applied to the order, or null if none",
       example: "TECH10",
@@ -339,14 +311,8 @@ export const OrderSummaryResponseSchema = z
       description: "Final payable total including VAT, in minor units",
       example: 7560,
     }),
-    orderStatus: OrderStatusSchema.meta({
-      description: "Current order lifecycle status",
-      example: "PENDING",
-    }),
-    paymentStatus: PaymentStatusSchema.meta({
-      description: "Current payment status",
-      example: "PENDING",
-    }),
+    orderStatus: OrderStatusSchema,
+    paymentStatus: PaymentStatusSchema,
     expiresAt: z.string().datetime().meta({
       description: "ISO 8601 timestamp when an unpaid order expires",
       example: "2026-12-07T12:10:00.000Z",
